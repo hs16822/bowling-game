@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Pro Bowling - Ultra Stable Edition</title>
+    
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "cannon-es": "https://unpkg.com/cannon-es@0.20.0/dist/cannon-es.js"
+            }
+        }
+    </script>
+
+    <style>
+        :root {
+            --ball-blue: #00a8ff; 
+            --bg-ui: rgba(255, 255, 255, 0.95);
+            --text: #2d3436;
+            --danger: #d63031;
+            --success: #00b894;
+        }
+
+        body { margin: 0; padding: 0; background: #1a1a2e; overflow: hidden; font-family: 'Segoe UI', Arial, sans-serif; touch-action: none; }
+        
+        /* 藍色 Loader */
+        .loader-container { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: #0a0a0a; z-index: 9999; display: flex; flex-direction: column; justify-content: center; align-items: center; transition: opacity 0.8s ease; }
+        .loader-container.fade-out { opacity: 0; pointer-events: none; }
+        .loader { position: relative; width: 100px; height: 100px; border-radius: 50%; overflow: hidden; margin-bottom: 20px; box-shadow: 0 0 40px rgba(0, 168, 255, 0.5); }
+        .ball-animation { position: absolute; top: 0; left: 0; width: 100%; height: 100%; animation: spin .8s infinite linear; }
+        .ball-gradient { position: absolute; top: -70px; left: -60px; width: 200px; height: 200px; background: radial-gradient(ellipse at center, #74b9ff 11%, #00a8ff 34%, #005f8d 100%); }
+        .hole { position: absolute; width: 10px; height: 10px; background: rgba(0,0,0,0.8); border-radius: 50%; }
+        .hole:nth-child(1) { top: 18px; left: 60px; }
+        .hole:nth-child(2) { top: 20px; left: 35px; }
+        .hole:nth-child(3) { top: 38px; left: 50px; }
+        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+        .loader-text { color: var(--ball-blue); font-size: 18px; font-weight: bold; letter-spacing: 3px; text-transform: uppercase; }
+
+        /* UI Layer */
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 100; display: flex; flex-direction: column; padding: 25px; box-sizing: border-box; }
+        .header { display: flex; justify-content: space-between; align-items: flex-start; pointer-events: auto; }
+        .score-card { background: var(--bg-ui); padding: 12px 28px; border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); border-left: 8px solid var(--ball-blue); }
+        .score-card span { display: block; font-size: 14px; color: #636e72; font-weight: bold; text-transform: uppercase; }
+        .score-card b { font-size: 48px; color: var(--text); }
+        #btn-reset-game { background: white; border: 2px solid var(--danger); color: var(--danger); padding: 12px 20px; border-radius: 10px; cursor: pointer; font-weight: bold; transition: 0.2s; }
+        #btn-reset-game:hover { background: var(--danger); color: white; }
+        .footer { position: absolute; bottom: 60px; left: 50%; transform: translateX(-50%); text-align: center; pointer-events: auto; width: 100%; }
+        .btn-action { display: none; background: var(--success); color: white; border: none; padding: 20px 50px; font-size: 24px; font-weight: bold; border-radius: 50px; cursor: pointer; box-shadow: 0 10px 25px rgba(0,184,148,0.5); transition: 0.3s; margin: 0 auto; }
+        #hint-box { color: #ffffff; margin-bottom: 25px; pointer-events: none; text-shadow: 0 2px 10px rgba(0,0,0,0.8); }
+        .swipe-icon { font-size: 50px; animation: swipeMove 1.5s infinite; }
+        @keyframes swipeMove { 0% { transform: translateY(20px); opacity: 0; } 50% { transform: translateY(-10px); opacity: 1; } 100% { transform: translateY(-30px); opacity: 0; } }
+    </style>
+</head>
+<body>
+
+    <div id="loader" class="loader-container">
+        <div class="loader"><div class="ball-gradient"></div><div class="ball-animation"><div class="hole"></div><div class="hole"></div><div class="hole"></div></div></div>
+        <div class="loader-text">Calibrating Physics...</div>
+    </div>
+
+    <div id="ui-layer">
+        <div class="header">
+            <div class="score-card"><span>Total Score</span><b id="score-val">0</b></div>
+            <button id="btn-reset-game">RESET GAME</button>
+        </div>
+        <div class="footer">
+            <div id="hint-box">
+                <div class="swipe-icon">↑</div>
+                <p style="font-weight:900; letter-spacing:2px; margin:0; font-size: 20px;">SWIPE UP TO BOWL</p>
+            </div>
+            <button id="btn-next-throw" class="btn-action">NEXT THROW</button>
+        </div>
+    </div>
+
+    <div id="canvas-wrapper"></div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import * as CANNON from 'cannon-es';
+
+        let scene, camera, renderer, world, audioCtx;
+        let ballBody, ballMesh, pins = [];
+        let isMoving = false, totalScore = 0;
+        let startY, startX, startTime;
+
+        const PIN_SCALE = 1.6; 
+        const BALL_RADIUS = 0.5;
+
+        init();
+
+        function init() {
+            // --- 物理引擎核心修復 ---
+            world = new CANNON.World();
+            world.gravity.set(0, -9.82, 0);
+            world.allowSleep = true; // 關鍵 1：允許物體睡眠
+            world.solver.iterations = 25; // 提高解算精確度
+
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x1a1a2e); 
+            scene.fog = new THREE.Fog(0x1a1a2e, 15, 80);
+
+            camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+            adjustCamera();
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            document.getElementById('canvas-wrapper').appendChild(renderer.domElement);
+
+            // 燈光
+            scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+            const spot = new THREE.SpotLight(0xffffff, 150);
+            spot.position.set(0, 20, 15);
+            spot.angle = Math.PI / 6;
+            spot.castShadow = true;
+            scene.add(spot);
+
+            createAlleyEnvironment();
+            createBall();
+            createRealisticPins();
+
+            window.addEventListener('resize', onResize);
+            window.addEventListener('pointerdown', startSwipe);
+            window.addEventListener('pointerup', endSwipe);
+            
+            document.getElementById('btn-next-throw').onclick = nextThrow;
+            document.getElementById('btn-reset-game').onclick = resetFullGame;
+
+            setTimeout(() => {
+                document.getElementById('loader').classList.add('fade-out');
+                animate();
+            }, 1800);
+        }
+
+        function adjustCamera() {
+            const aspect = window.innerWidth / window.innerHeight;
+            camera.position.set(0, aspect < 1 ? 8 : 6, aspect < 1 ? 16 : 13);
+            camera.lookAt(0, 1, -12);
+        }
+
+        function createAlleyEnvironment() {
+            const laneGeo = new THREE.BoxGeometry(6, 0.5, 60);
+            const laneMat = new THREE.MeshStandardMaterial({ color: 0x111122, roughness: 0.05, metalness: 0.6 });
+            const lane = new THREE.Mesh(laneGeo, laneMat);
+            lane.position.z = -15; 
+            lane.receiveShadow = true;
+            scene.add(lane);
+
+            // 加厚地板防破圖
+            const floorBody = new CANNON.Body({ mass: 0 });
+            floorBody.addShape(new CANNON.Box(new CANNON.Vec3(10, 1, 40)));
+            floorBody.position.set(0, -1, -15);
+            world.addBody(floorBody);
+
+            for(let i = 0; i < 5; i++) {
+                const lightBar = new THREE.Mesh(new THREE.BoxGeometry(12, 0.2, 0.5), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+                lightBar.position.set(0, 11.9, -i * 12);
+                scene.add(lightBar);
+            }
+        }
+
+        function createBall() {
+            const ballGeo = new THREE.SphereGeometry(BALL_RADIUS, 32, 32);
+            const ballMat = new THREE.MeshStandardMaterial({ color: 0x00a8ff, metalness: 0.9, roughness: 0.1, emissive: 0x003366, emissiveIntensity: 0.2 });
+            ballMesh = new THREE.Mesh(ballGeo, ballMat);
+            ballMesh.castShadow = true;
+            scene.add(ballMesh);
+
+            ballBody = new CANNON.Body({ mass: 6, shape: new CANNON.Sphere(BALL_RADIUS) });
+            resetBallPos();
+            world.addBody(ballBody);
+        }
+
+        function createPinTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 128; canvas.height = 256;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, 128, 256);
+            ctx.fillStyle = '#ff1744'; ctx.fillRect(0, 45, 128, 30); ctx.fillRect(0, 85, 128, 12);
+            return new THREE.CanvasTexture(canvas);
+        }
+
+        function createRealisticPins() {
+            const points = [new THREE.Vector2(0,0), new THREE.Vector2(0.2,0), new THREE.Vector2(0.25,0.05), new THREE.Vector2(0.38,0.3), new THREE.Vector2(0.25,0.6), new THREE.Vector2(0.12,0.9), new THREE.Vector2(0.12,1.0), new THREE.Vector2(0.22,1.2), new THREE.Vector2(0.15,1.35), new THREE.Vector2(0,1.4)];
+            const pinGeo = new THREE.LatheGeometry(points, 24);
+            pinGeo.scale(PIN_SCALE, PIN_SCALE, PIN_SCALE);
+            const pinMat = new THREE.MeshStandardMaterial({ map: createPinTexture(), roughness: 0.2 });
+
+            const rows = 4, spacing = 1.4; 
+            for (let i = 0; i < rows; i++) {
+                for (let j = 0; j <= i; j++) {
+                    const x = (j - i / 2) * spacing;
+                    const z = -28 - i * spacing;
+                    const mesh = new THREE.Mesh(pinGeo, pinMat);
+                    mesh.castShadow = true;
+                    scene.add(mesh);
+
+                    const pinHeight = 1.4 * PIN_SCALE;
+                    const body = new CANNON.Body({ 
+                        mass: 1.5, 
+                        shape: new CANNON.Cylinder(0.15 * PIN_SCALE, 0.25 * PIN_SCALE, pinHeight, 12),
+                        allowSleep: true, // 關鍵 2：個別物體睡眠
+                        sleepSpeedLimit: 0.1,
+                        sleepTimeLimit: 0.1
+                    });
+                    
+                    // 精確 y 座標計算：高度的一半
+                    body.position.set(x, pinHeight / 2, z);
+                    
+                    body.addEventListener('collide', (e) => {
+                        const relVel = e.contact.getImpactVelocityAlongNormal();
+                        if (relVel > 1.5) playDynamicCollisionSound(relVel);
+                    });
+
+                    world.addBody(body);
+                    body.sleep(); // 初始即睡眠
+
+                    pins.push({ mesh, body, knocked: false, startPos: [x, pinHeight / 2, z] });
+                }
+            }
+        }
+
+        // 音效
+        function playDynamicCollisionSound(v) {
+            if (!audioCtx) return;
+            const now = audioCtx.currentTime;
+            const intensity = Math.min(v / 20, 1.0);
+            const osc = audioCtx.createOscillator();
+            const g = audioCtx.createGain();
+            osc.type = 'triangle'; osc.frequency.setValueAtTime(150 + Math.random()*50, now);
+            g.gain.setValueAtTime(0.4 * intensity, now);
+            g.gain.exponentialRampToValueAtTime(0.01, now + 0.2);
+            osc.connect(g); g.connect(audioCtx.destination);
+            osc.start(); osc.stop(now + 0.2);
+        }
+
+        // 核心修復：徹底重置
+        function resetFullGame() {
+            totalScore = 0; 
+            document.getElementById('score-val').innerText = "0";
+            pins.forEach(p => {
+                p.knocked = false; 
+                p.mesh.visible = true;
+                
+                // 1. 喚醒並歸零
+                p.body.wakeUp();
+                p.body.velocity.set(0, 0, 0);
+                p.body.angularVelocity.set(0, 0, 0);
+                p.body.vlambda.set(0, 0, 0); 
+                p.body.wlambda.set(0, 0, 0);
+                
+                // 2. 精確定位
+                p.body.position.set(p.startPos[0], p.startPos[1], p.startPos[2]); 
+                p.body.quaternion.set(0, 0, 0, 1);
+                
+                // 3. 立即進入睡眠定身
+                p.body.sleep();
+            });
+            nextThrow();
+        }
+
+        function nextThrow() {
+            resetBallPos(); isMoving = false;
+            document.getElementById('btn-next-throw').style.display = 'none';
+            document.getElementById('hint-box').style.display = 'block';
+        }
+
+        function resetBallPos() {
+            ballBody.wakeUp();
+            ballBody.position.set(0, BALL_RADIUS + 0.05, 5);
+            ballBody.velocity.set(0,0,0); ballBody.angularVelocity.set(0,0,0); ballBody.quaternion.set(0,0,0,1);
+        }
+
+        function evaluate() {
+            let count = 0;
+            pins.forEach(p => {
+                if (!p.knocked) {
+                    const up = new CANNON.Vec3(0, 1, 0);
+                    const currentUp = new CANNON.Vec3(0, 1, 0);
+                    p.body.quaternion.vmult(currentUp, currentUp);
+                    if (currentUp.dot(up) < 0.75 || p.body.position.y < 0.2) {
+                        p.knocked = true; count++;
+                        p.mesh.visible = false; p.body.position.set(0, -30, 0); 
+                    }
+                }
+            });
+            if (count > 0) {
+                totalScore += count;
+                document.getElementById('score-val').innerText = totalScore;
+            }
+            const left = pins.filter(p => !p.knocked).length;
+            const btn = document.getElementById('btn-next-throw');
+            btn.style.display = 'block';
+            btn.innerText = left === 0 ? "STRIKE! RESET GAME" : `NEXT THROW (${left} LEFT)`;
+            btn.onclick = left === 0 ? resetFullGame : nextThrow;
+        }
+
+        function startSwipe(e) {
+            if (isMoving) return;
+            if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            startX = e.clientX; startY = e.clientY; startTime = Date.now();
+        }
+
+        function endSwipe(e) {
+            if (isMoving) return;
+            const time = Date.now() - startTime;
+            const dY = startY - e.clientY;
+            if (dY > 50) {
+                isMoving = true;
+                document.getElementById('hint-box').style.display = 'none';
+                const power = Math.min(dY / time * 24, 95);
+                ballBody.velocity.set((e.clientX - startX) / 12, 0, -power);
+                ballBody.angularVelocity.set(-power, 0, 0);
+                setTimeout(evaluate, 4500);
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            world.step(1/60);
+            if(ballBody.position.y < BALL_RADIUS) ballBody.position.y = BALL_RADIUS;
+            ballMesh.position.copy(ballBody.position); ballMesh.quaternion.copy(ballBody.quaternion);
+            pins.forEach(p => {
+                if (p.mesh.visible) {
+                    p.mesh.position.copy(p.body.position);
+                    p.mesh.position.y -= (0.7 * PIN_SCALE); 
+                    p.mesh.quaternion.copy(p.body.quaternion);
+                }
+            });
+            renderer.render(scene, camera);
+        }
+
+        function onResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            adjustCamera();
+        }
+    </script>
+</body>
+</html>
